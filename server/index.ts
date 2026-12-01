@@ -4,6 +4,7 @@ import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 import { WhatsAppBot } from "./bot/whatsapp.js";
+import { createWhatsAppQrRouter } from "./routes/whatsapp-qr.js";
 import { LightpandaEngine } from "./engines/lightpanda.js";
 import { ScraperRegistry } from "./scrapers/base.js";
 import { TechClassifierService } from "./services/classifier.js";
@@ -635,6 +636,14 @@ app.delete("/api/logs", (_req: Request, res: Response) => {
   res.json({ success: true, message: "Logs limpos com sucesso" });
 });
 
+// Pareamento WhatsApp: QR Code dedicado em /qr (HTML) e /qr.png, antes do fallback da SPA
+app.use(
+  createWhatsAppQrRouter({
+    getStatus: () => WhatsAppBot.getStatus(),
+    accessToken: process.env.WHATSAPP_QR_TOKEN?.trim() || "",
+  }),
+);
+
 // Serve o frontend React compilado se existir a pasta dist/
 if (fs.existsSync(DIST_DIR)) {
   app.use(express.static(DIST_DIR));
@@ -651,6 +660,7 @@ app.listen(PORT, HOST, () => {
   console.log(`⚙️  Configuração: http://${HOST}:${PORT}/api/config`);
   console.log(`📊 Estatísticas: http://${HOST}:${PORT}/api/stats`);
   console.log(`🤖 WhatsApp Bot: http://${HOST}:${PORT}/api/whatsapp/status`);
+  console.log(`📱 Pareamento WhatsApp (QR): http://${HOST}:${PORT}/qr`);
   console.log(`⏰ Scheduler 24/7 ativo`);
   console.log(`====================================================`);
 });

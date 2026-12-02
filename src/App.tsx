@@ -28,6 +28,10 @@ import {
   X
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  WhatsAppActionFeedback,
+  WhatsAppSessionModal,
+} from './components/WhatsAppSessionModal';
 
 interface Job {
   id: string;
@@ -109,6 +113,12 @@ interface WhatsAppStatus {
   queuePendingCount?: number;
   isProcessingQueue?: boolean;
   nextBatchRemainingSeconds?: number;
+  failedReconnectAttempts?: number;
+  reconnectAttempts?: number;
+  lastDisconnectCode?: number | null;
+  lastDisconnectReason?: string | null;
+  loggedOut?: boolean;
+  isResetting?: boolean;
 }
 
 export default function App() {
@@ -128,7 +138,13 @@ export default function App() {
     targetCategories: ['TODAS'],
     queuePendingCount: 0,
     isProcessingQueue: false,
-    nextBatchRemainingSeconds: 0
+    nextBatchRemainingSeconds: 0,
+    failedReconnectAttempts: 0,
+    reconnectAttempts: 0,
+    lastDisconnectCode: null,
+    lastDisconnectReason: null,
+    loggedOut: false,
+    isResetting: false,
   });
   const [groups, setGroups] = useState<Array<{ id: string; subject: string; participants: number }>>([]);
   const [selectedGroupJid, setSelectedGroupJid] = useState('');
@@ -138,6 +154,18 @@ export default function App() {
   const [isLoadingGroups, setIsLoadingGroups] = useState(false);
   const hasLoadedGroupsRef = useRef(false);
   const [showQrModal, setShowQrModal] = useState(false);
+  const [isResettingWaSession, setIsResettingWaSession] = useState(false);
+  const [isReconnectingWa, setIsReconnectingWa] = useState(false);
+  const [waActionFeedback, setWaActionFeedback] =
+    useState<WhatsAppActionFeedback | null>(null);
+  const [waActionToken, setWaActionToken] = useState<string>(() => {
+    try {
+      return new URLSearchParams(window.location.search).get('token') || '';
+    } catch {
+      return '';
+    }
+  });
+  const [needsWaToken, setNeedsWaToken] = useState(false);
   const [testSending, setTestSending] = useState(false);
   const [testResultMsg, setTestResultMsg] = useState<string | null>(null);
 
@@ -531,6 +559,187 @@ export default function App() {
       }
     } catch {
       // Ignora silenciosamente
+    }
+  };
+
+  useEffect(() => {
+    if (!showQrModal || waStatus.status === 'connected') return;
+    const fastPoll = setInterval(() => {
+      void fetch('/api/whatsapp/status')
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data: WhatsAppStatus | null) => {
+          if (data) setWaStatus(data);
+        })
+        .catch(() => {});
+    }, 2000);
+    return () => clearInterval(fastPoll);
+  }, [showQrModal, waStatus.status]);
+
+  const buildWhatsAppActionHeaders = (): Record<string, string> => {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+    const trimmedToken = waActionToken.trim();
+    if (trimmedToken) {
+      headers.Authorization = `Bearer ${trimmedToken}`;
+    }
+    return headers;
+  };
+
+  const handleResetWhatsAppSession = async (isSwapNumber = false) => {
+    if (isResettingWaSession || isReconnectingWa || waStatus.isResetting) {
+      return;
+    }
+
+    const confirmMessage = isSwapNumber
+      ? 'Deseja desconectar o número atual, apagar a sessão salva (auth_baileys) e gerar um novo QR Code para parear outro aparelho?'
+      : 'Deseja apagar a sessão antiga do WhatsApp (auth_baileys) e gerar um novo QR Code agora?';
+
+    if (!window.confirm(confirmMessage)) {
+      return;
+    }
+
+    setIsResettingWaSession(true);
+    setWaActionFeedback({
+      type: 'info',
+      message: 'Apagando sessão antiga e gerando novo QR Code...',
+    });
+
+    try {
+      const res = await fetch('/api/whatsapp/reset-session', {
+        method: 'POST',
+        headers: buildWhatsAppActionHeaders(),
+      });
+      const data: {
+        success?: boolean;
+        message?: string;
+        error?: string;
+        status?: WhatsAppStatus;
+      } = await res.json().catch(() => ({}));
+
+      if (res.status === 401) {
+        setNeedsWaToken(true);
+        setWaActionFeedback({
+          type: 'error',
+          message:
+            data.error ||
+            'Token WHATSAPP_QR_TOKEN necessário para resetar a sessão.',
+        });
+        return;
+      }
+
+      if (res.status === 409) {
+        if (data.status) setWaStatus(data.status);
+        setWaActionFeedback({
+          type: 'info',
+          message:
+            data.error ||
+            'Já existe uma operação de sessão em andamento. Aguarde...',
+        });
+        return;
+      }
+
+      if (!res.ok || !data.success) {
+        if (data.status) setWaStatus(data.status);
+        setWaActionFeedback({
+          type: 'error',
+          message: data.error || 'Falha ao apagar sessão do WhatsApp.',
+        });
+        return;
+      }
+
+      hasLoadedGroupsRef.current = false;
+      setNeedsWaToken(false);
+      if (data.status) {
+        setWaStatus(data.status);
+      }
+      setWaActionFeedback({
+        type: 'success',
+        message:
+          data.message ||
+          'Sessão antiga removida! Aguardando novo QR Code...',
+      });
+      await loadWhatsAppStatus();
+    } catch (err: unknown) {
+      setWaActionFeedback({
+        type: 'error',
+        message: `Erro ao comunicar com o servidor: ${err instanceof Error ? err.message : 'Falha de rede'}`,
+      });
+    } finally {
+      setIsResettingWaSession(false);
+    }
+  };
+
+  const handleReconnectWhatsApp = async () => {
+    if (isResettingWaSession || isReconnectingWa || waStatus.isResetting) {
+      return;
+    }
+
+    setIsReconnectingWa(true);
+    setWaActionFeedback({
+      type: 'info',
+      message: 'Tentando reconectar preservando a sessão salva...',
+    });
+
+    try {
+      const res = await fetch('/api/whatsapp/reconnect', {
+        method: 'POST',
+        headers: buildWhatsAppActionHeaders(),
+      });
+      const data: {
+        success?: boolean;
+        message?: string;
+        error?: string;
+        status?: WhatsAppStatus;
+      } = await res.json().catch(() => ({}));
+
+      if (res.status === 401) {
+        setNeedsWaToken(true);
+        setWaActionFeedback({
+          type: 'error',
+          message:
+            data.error ||
+            'Token WHATSAPP_QR_TOKEN necessário para reconectar.',
+        });
+        return;
+      }
+
+      if (res.status === 409) {
+        if (data.status) setWaStatus(data.status);
+        setWaActionFeedback({
+          type: 'info',
+          message:
+            data.error ||
+            'Já existe uma operação de sessão em andamento. Aguarde...',
+        });
+        return;
+      }
+
+      if (!res.ok || !data.success) {
+        if (data.status) setWaStatus(data.status);
+        setWaActionFeedback({
+          type: 'error',
+          message: data.error || 'Falha ao tentar reconectar.',
+        });
+        return;
+      }
+
+      setNeedsWaToken(false);
+      if (data.status) {
+        setWaStatus(data.status);
+      }
+      setWaActionFeedback({
+        type: 'success',
+        message: data.message || 'Reconexão iniciada com sucesso.',
+      });
+      await loadWhatsAppStatus();
+    } catch (err: unknown) {
+      setWaActionFeedback({
+        type: 'error',
+        message: `Erro ao comunicar com o servidor: ${err instanceof Error ? err.message : 'Falha de rede'}`,
+      });
+    } finally {
+      setIsReconnectingWa(false);
     }
   };
 
@@ -1075,17 +1284,46 @@ export default function App() {
 
           {/* Badge WhatsApp */}
           {waStatus.status === 'connected' ? (
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.8rem', color: '#34d399', background: 'rgba(16, 185, 129, 0.1)', border: '1px solid rgba(16, 185, 129, 0.3)', padding: '0.4rem 0.8rem', borderRadius: '8px' }}>
+            <button
+              type="button"
+              onClick={() => {
+                setWaActionFeedback(null);
+                setShowQrModal(true);
+              }}
+              title="Gerenciar sessão do WhatsApp ou trocar número"
+              style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.8rem', color: '#34d399', background: 'rgba(16, 185, 129, 0.1)', border: '1px solid rgba(16, 185, 129, 0.3)', padding: '0.4rem 0.8rem', borderRadius: '8px', cursor: 'pointer' }}
+            >
               <MessageSquare size={14} color="#10b981" />
               <span>Bot WhatsApp Ativo (+{waStatus.botNumber})</span>
-            </div>
+            </button>
           ) : (
             <button
+              type="button"
               className="btn-action"
-              onClick={() => setShowQrModal(true)}
-              style={{ background: '#065f46', borderColor: '#10b981', color: 'white' }}
+              onClick={() => {
+                setWaActionFeedback(null);
+                setShowQrModal(true);
+              }}
+              style={{
+                background: waStatus.loggedOut
+                  ? '#7f1d1d'
+                  : (waStatus.failedReconnectAttempts ?? waStatus.reconnectAttempts ?? 0) > 0
+                    ? '#78350f'
+                    : '#065f46',
+                borderColor: waStatus.loggedOut
+                  ? '#ef4444'
+                  : (waStatus.failedReconnectAttempts ?? waStatus.reconnectAttempts ?? 0) > 0
+                    ? '#f59e0b'
+                    : '#10b981',
+                color: 'white'
+              }}
             >
-              <QrCode size={16} /> Conectar WhatsApp
+              <QrCode size={16} />
+              {waStatus.loggedOut
+                ? 'Reconectar WhatsApp (Logout 401)'
+                : (waStatus.failedReconnectAttempts ?? waStatus.reconnectAttempts ?? 0) > 0
+                  ? `Conectar WhatsApp (${waStatus.failedReconnectAttempts ?? waStatus.reconnectAttempts} falha(s))`
+                  : 'Conectar WhatsApp'}
             </button>
           )}
 
@@ -1141,7 +1379,11 @@ export default function App() {
               <p style={{ fontSize: '0.8rem', color: '#94a3b8' }}>
                 {waStatus.status === 'connected'
                   ? `Conectado via Baileys. O bot monitora vagas novas e despacha para o grupo selecionado.`
-                  : `Bot offline. Clique em "Conectar WhatsApp" para ler o QR Code pelo seu celular.`}
+                  : waStatus.loggedOut
+                    ? `Sessão desconectada por logout (401). Clique em "Reconectar WhatsApp" para apagar a sessão antiga e gerar um novo QR Code.`
+                    : (waStatus.failedReconnectAttempts ?? waStatus.reconnectAttempts ?? 0) > 0
+                      ? `Bot offline (${waStatus.failedReconnectAttempts ?? waStatus.reconnectAttempts} tentativa(s) falha(s) de reconexão${waStatus.lastDisconnectCode ? ` · código ${waStatus.lastDisconnectCode}` : ''}). Clique em "Conectar WhatsApp" para diagnosticar ou resetar a sessão.`
+                      : `Bot offline. Clique em "Conectar WhatsApp" para ler o QR Code pelo seu celular.`}
               </p>
             </div>
           </div>
@@ -2313,48 +2555,18 @@ export default function App() {
       {/* Modal de Configuração */}
       {/* Modal Conectar WhatsApp com QR Code */}
       {showQrModal && (
-        <div className="modal-overlay" onClick={() => setShowQrModal(false)}>
-          <div className="modal-content" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '440px', textAlign: 'center' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
-              <h2 style={{ fontSize: '1.2rem', fontWeight: 600 }}>📲 Conectar WhatsApp</h2>
-              <button onClick={() => setShowQrModal(false)} style={{ background: 'none', border: 'none', color: '#94a3b8', cursor: 'pointer' }}>
-                <X size={20} />
-              </button>
-            </div>
-
-            {waStatus.status === 'connected' ? (
-              <div style={{ padding: '2rem 1rem' }}>
-                <CheckCircle2 size={48} color="#10b981" style={{ margin: '0 auto 1rem' }} />
-                <h3 style={{ color: '#34d399', marginBottom: '0.5rem' }}>WhatsApp Conectado!</h3>
-                <p style={{ fontSize: '0.9rem', color: '#94a3b8' }}>
-                  O bot está ativo no número <strong>+{waStatus.botNumber}</strong>.
-                </p>
-                <button className="btn-action primary" onClick={() => setShowQrModal(false)} style={{ marginTop: '1.5rem', width: '100%' }}>
-                  Concluir
-                </button>
-              </div>
-            ) : waStatus.qrCode ? (
-              <div>
-                <p style={{ fontSize: '0.85rem', color: '#94a3b8', marginBottom: '1rem' }}>
-                  Abra o WhatsApp no celular &gt; <strong>Aparelhos conectados</strong> &gt; <strong>Conectar aparelho</strong> e aponte a câmera:
-                </p>
-                <div style={{ background: 'white', padding: '1rem', borderRadius: '12px', display: 'inline-block', marginBottom: '1rem' }}>
-                  <img src={waStatus.qrCode} alt="WhatsApp QR Code" style={{ width: '240px', height: '240px', display: 'block' }} />
-                </div>
-                <p style={{ fontSize: '0.78rem', color: '#64748b' }}>
-                  O código expira em 40 segundos e atualiza automaticamente.
-                </p>
-              </div>
-            ) : (
-              <div style={{ padding: '2rem 1rem' }}>
-                <RefreshCw size={32} className="animate-spin" color="#3b82f6" style={{ margin: '0 auto 1rem' }} />
-                <p style={{ fontSize: '0.9rem', color: '#94a3b8' }}>
-                  Gerando QR Code de conexão... aguarde um instante.
-                </p>
-              </div>
-            )}
-          </div>
-        </div>
+        <WhatsAppSessionModal
+          waStatus={waStatus}
+          isResettingWaSession={isResettingWaSession}
+          isReconnectingWa={isReconnectingWa}
+          waActionFeedback={waActionFeedback}
+          needsWaToken={needsWaToken}
+          waActionToken={waActionToken}
+          onTokenChange={setWaActionToken}
+          onClose={() => setShowQrModal(false)}
+          onResetSession={(isSwap) => void handleResetWhatsAppSession(isSwap)}
+          onReconnect={() => void handleReconnectWhatsApp()}
+        />
       )}
 
       {/* Modal de Configuração Geral / Empresas Monitoradas */}

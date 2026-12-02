@@ -71,6 +71,12 @@ export interface WhatsAppStatus {
   nextBatchRemainingSeconds?: number;
   disconnectedSince?: string | null;
   disconnectedSeconds?: number;
+  failedReconnectAttempts: number;
+  reconnectAttempts: number;
+  lastDisconnectCode: number | null;
+  lastDisconnectReason: string | null;
+  loggedOut: boolean;
+  isResetting: boolean;
 }
 
 export type ScraperStatusType =

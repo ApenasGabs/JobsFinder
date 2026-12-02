@@ -4,7 +4,10 @@ import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 import { WhatsAppBot } from "./bot/whatsapp.js";
-import { createWhatsAppQrRouter } from "./routes/whatsapp-qr.js";
+import {
+  createWhatsAppQrRouter,
+  createWhatsAppSessionRouter,
+} from "./routes/whatsapp-qr.js";
 import { LightpandaEngine } from "./engines/lightpanda.js";
 import { ScraperRegistry } from "./scrapers/base.js";
 import { TechClassifierService } from "./services/classifier.js";
@@ -389,9 +392,16 @@ app.get("/api/stats", (_req: Request, res: Response) => {
 });
 
 // 7. ROTAS DO BOT WHATSAPP (BAILEYS)
-app.get("/api/whatsapp/status", (_req: Request, res: Response) => {
-  res.json(WhatsAppBot.getStatus());
-});
+const whatsappQrAccessToken = process.env.WHATSAPP_QR_TOKEN?.trim() || "";
+
+app.use(
+  createWhatsAppSessionRouter({
+    getStatus: () => WhatsAppBot.getStatus(),
+    resetSession: () => WhatsAppBot.resetSession(),
+    reconnect: () => WhatsAppBot.reconnect(),
+    accessToken: whatsappQrAccessToken,
+  }),
+);
 
 app.post("/api/whatsapp/config", (req: Request, res: Response) => {
   const { enabled, targetGroupJid, targetGroupName, targetCategories } =
@@ -640,7 +650,7 @@ app.delete("/api/logs", (_req: Request, res: Response) => {
 app.use(
   createWhatsAppQrRouter({
     getStatus: () => WhatsAppBot.getStatus(),
-    accessToken: process.env.WHATSAPP_QR_TOKEN?.trim() || "",
+    accessToken: whatsappQrAccessToken,
   }),
 );
 

@@ -1,10 +1,13 @@
 import makeWASocket, {
   DisconnectReason,
+  fetchLatestBaileysVersion,
   proto,
   useMultiFileAuthState,
   WASocket,
+  WAVersion,
 } from "@whiskeysockets/baileys";
 import fs from "fs";
+import os from "os";
 import path from "path";
 import pino from "pino";
 import qrcode from "qrcode";
@@ -17,7 +20,6 @@ import { SupabaseSyncService } from "../services/supabase.js";
 import { Job, WhatsAppStatus } from "../types.js";
 import {
   buildDigest,
-  buildWeeklySummary,
   buildWeeklySummaryResult,
   DEFAULT_RADAR_URL,
   DIGESTS,
@@ -29,13 +31,139 @@ import {
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const AUTH_DIR =
-  process.env.AUTH_BAILEYS_DIR || path.resolve(__dirname, "../../auth_baileys");
+const DEFAULT_AUTH_DIR = path.resolve(__dirname, "../../auth_baileys");
 const DATA_DIR =
   process.env.DATA_DIR || path.resolve(__dirname, "../../data");
 const QUEUE_FILE = path.join(DATA_DIR, "whatsapp_queue.json");
 const DIGEST_QUEUE_FILE = path.join(DATA_DIR, "whatsapp_digest_queue.json");
 const DIGEST_STATE_FILE = path.join(DATA_DIR, "digest_state.json");
+const VERSION_FETCH_TIMEOUT_MS = 5000;
+
+export class WhatsAppSessionBusyError extends Error {
+  public readonly statusCode = 409;
+
+  constructor(
+    message = "Já existe uma operação de reset ou reconexão em andamento. Aguarde a conclusão.",
+  ) {
+    super(message);
+    this.name = "WhatsAppSessionBusyError";
+  }
+}
+
+export interface WhatsAppBotRuntimeDeps {
+  makeSocket: typeof makeWASocket;
+  useAuthState: typeof useMultiFileAuthState;
+  fetchVersion: typeof fetchLatestBaileysVersion;
+  qrToDataURL: (qr: string) => Promise<string>;
+  getAuthDir: () => string;
+  setTimer: (fn: () => void, ms: number) => NodeJS.Timeout;
+  clearTimer: (timer: NodeJS.Timeout) => void;
+}
+
+const createDefaultRuntimeDeps = (): WhatsAppBotRuntimeDeps => ({
+  makeSocket: makeWASocket,
+  useAuthState: useMultiFileAuthState,
+  fetchVersion: fetchLatestBaileysVersion,
+  qrToDataURL: (qr: string) => qrcode.toDataURL(qr),
+  getAuthDir: () => process.env.AUTH_BAILEYS_DIR?.trim() || DEFAULT_AUTH_DIR,
+  setTimer: (fn: () => void, ms: number) => setTimeout(fn, ms),
+  clearTimer: (timer: NodeJS.Timeout) => clearTimeout(timer),
+});
+
+/**
+ * Remove com segurança todos os arquivos internos de AUTH_BAILEYS_DIR,
+ * preservando o diretório raiz (compatível com volumes/bind-mounts Docker)
+ * e bloqueando path traversal, symlinks e diretórios de sistema.
+ */
+export function clearAuthDirectorySafely(authDir: string): {
+  removedEntries: number;
+  resolvedPath: string;
+} {
+  const trimmed = (authDir || "").trim();
+  if (!trimmed) {
+    throw new Error("AUTH_BAILEYS_DIR não pode ser vazio.");
+  }
+
+  const rawSegments = trimmed.split(/[\\/]/);
+  if (rawSegments.includes("..")) {
+    throw new Error(
+      "Caminho inválido para AUTH_BAILEYS_DIR: path traversal não permitido.",
+    );
+  }
+
+  const resolved = path.resolve(trimmed);
+  const rootPath = path.parse(resolved).root;
+  const tmpDir = path.resolve(os.tmpdir());
+  const realTmpDir = fs.existsSync(tmpDir) ? fs.realpathSync(tmpDir) : tmpDir;
+
+  const forbiddenDirs = new Set(
+    [
+      rootPath,
+      os.homedir(),
+      process.cwd(),
+      tmpDir,
+      realTmpDir,
+      "/app",
+      "/data",
+      "/DATA",
+      "/etc",
+      "/usr",
+      "/var",
+      "/home",
+      "/root",
+      "/tmp",
+      "/workspace",
+    ]
+      .filter(Boolean)
+      .map((dir) => path.resolve(dir)),
+  );
+
+  if (forbiddenDirs.has(resolved)) {
+    throw new Error(
+      `Diretório de sessão protegido contra remoção: ${resolved}`,
+    );
+  }
+
+  let removedEntries = 0;
+
+  if (fs.existsSync(resolved)) {
+    const stat = fs.lstatSync(resolved);
+    if (stat.isSymbolicLink()) {
+      throw new Error(
+        `AUTH_BAILEYS_DIR não pode ser um link simbólico: ${resolved}`,
+      );
+    }
+    if (!stat.isDirectory()) {
+      throw new Error(`AUTH_BAILEYS_DIR não é um diretório: ${resolved}`);
+    }
+
+    const realBase = fs.realpathSync(resolved);
+    if (forbiddenDirs.has(realBase)) {
+      throw new Error(
+        `Diretório real de sessão protegido contra remoção: ${realBase}`,
+      );
+    }
+
+    const prefix = realBase.endsWith(path.sep)
+      ? realBase
+      : `${realBase}${path.sep}`;
+    const entries = fs.readdirSync(realBase);
+
+    for (const entry of entries) {
+      const entryPath = path.resolve(realBase, entry);
+      if (!entryPath.startsWith(prefix)) {
+        throw new Error(
+          `Path traversal detectado durante limpeza de sessão: ${entry}`,
+        );
+      }
+      fs.rmSync(entryPath, { recursive: true, force: true });
+      removedEntries++;
+    }
+  }
+
+  fs.mkdirSync(resolved, { recursive: true });
+  return { removedEntries, resolvedPath: resolved };
+}
 
 export interface QueuedDigestEnvelope {
   id: string;
@@ -91,6 +219,15 @@ export class WhatsAppBot {
   private static qrCodeDataUrl: string | null = null;
   private static botNumber: string | null = null;
   private static isStarting = false;
+  private static activeStartingEpoch: number | null = null;
+  private static connectionEpoch = 0;
+  private static operationInFlight: "reset" | "reconnect" | null = null;
+  private static isResetting = false;
+  private static loggedOut = false;
+  private static lastDisconnectCode: number | null = null;
+  private static lastDisconnectReason: string | null = null;
+  private static runtimeDeps: WhatsAppBotRuntimeDeps =
+    createDefaultRuntimeDeps();
   private static messageQueue: Job[] = [];
   private static digestQueue: QueuedDigestEnvelope[] = [];
   private static sentSlots: Record<string, string> = {};
@@ -109,9 +246,150 @@ export class WhatsAppBot {
   }> = [];
   private static lastGroupsFetch = 0;
 
-  public static async initialize(): Promise<void> {
-    if (this.sock || this.isStarting) return;
+  public static extractDisconnectStatusCode(error: unknown): number | null {
+    if (!error || typeof error !== "object") return null;
+    const candidate = error as {
+      output?: { statusCode?: unknown };
+      statusCode?: unknown;
+    };
+    const fromOutput = candidate.output?.statusCode;
+    if (typeof fromOutput === "number" && Number.isFinite(fromOutput)) {
+      return fromOutput;
+    }
+    if (
+      typeof candidate.statusCode === "number" &&
+      Number.isFinite(candidate.statusCode)
+    ) {
+      return candidate.statusCode;
+    }
+    return null;
+  }
+
+  public static describeDisconnectReason(
+    statusCode: number | null,
+    error?: unknown,
+  ): string {
+    switch (statusCode) {
+      case DisconnectReason.loggedOut:
+        return "Sessão desconectada/logout (401). Apague a sessão antiga e escaneie um novo QR Code.";
+      case DisconnectReason.forbidden:
+        return "Acesso negado pelo WhatsApp (403). Apague a sessão antiga e conecte novamente.";
+      case 405:
+        return "Conexão rejeitada pelo WhatsApp Web (405). Possível sessão expirada ou versão incompatível.";
+      case DisconnectReason.timedOut:
+        return "Tempo limite de conexão esgotado (408).";
+      case DisconnectReason.multideviceMismatch:
+        return "Incompatibilidade de múltiplos dispositivos (411). Apague a sessão antiga e pareie novamente.";
+      case DisconnectReason.connectionClosed:
+        return "Conexão encerrada pelo servidor do WhatsApp (428).";
+      case DisconnectReason.connectionReplaced:
+        return "Sessão substituída por outra conexão ativa (440).";
+      case DisconnectReason.badSession:
+        return "Sessão corrompida (500). Apague a sessão antiga e gere um novo QR Code.";
+      case DisconnectReason.unavailableService:
+        return "Serviço do WhatsApp temporariamente indisponível (503).";
+      case DisconnectReason.restartRequired:
+        return "Reinício de sessão solicitado pelo WhatsApp (515).";
+      default: {
+        const errObj =
+          error && typeof error === "object"
+            ? (error as {
+                output?: { payload?: { message?: unknown } };
+                message?: unknown;
+              })
+            : null;
+        const payloadMsg = errObj?.output?.payload?.message;
+        const rawMsg =
+          typeof payloadMsg === "string" && payloadMsg.trim()
+            ? payloadMsg.trim()
+            : typeof errObj?.message === "string" && errObj.message.trim()
+              ? errObj.message.trim()
+              : "";
+        if (rawMsg) {
+          return statusCode !== null ? `${rawMsg} (${statusCode})` : rawMsg;
+        }
+        return statusCode !== null
+          ? `Conexão encerrada pelo WhatsApp (código ${statusCode}).`
+          : "Conexão encerrada inesperadamente.";
+      }
+    }
+  }
+
+  private static teardownSocketInstance(sock: WASocket | null): void {
+    if (!sock) return;
+    try {
+      const ev = sock.ev as unknown as {
+        removeAllListeners?: (event?: string) => void;
+      };
+      if (typeof ev?.removeAllListeners === "function") {
+        ev.removeAllListeners("connection.update");
+        ev.removeAllListeners("creds.update");
+        ev.removeAllListeners("messages.upsert");
+        ev.removeAllListeners();
+      }
+    } catch {
+      // Ignora erros ao remover listeners do socket anterior
+    }
+    try {
+      if (typeof sock.end === "function") {
+        sock.end(undefined);
+      }
+    } catch {
+      // Ignora erros ao encerrar socket anterior
+    }
+    try {
+      const ws = (sock as unknown as { ws?: { close?: () => void } }).ws;
+      if (ws && typeof ws.close === "function") {
+        ws.close();
+      }
+    } catch {
+      // Ignora erros ao fechar WebSocket subjacente
+    }
+  }
+
+  private static teardownCurrentSocket(): void {
+    if (this.reconnectTimeout) {
+      this.runtimeDeps.clearTimer(this.reconnectTimeout);
+      this.reconnectTimeout = null;
+    }
+    const previousSock = this.sock;
+    this.sock = null;
+    this.teardownSocketInstance(previousSock);
+  }
+
+  private static async resolveBaileysVersion(): Promise<WAVersion | undefined> {
+    let timeoutId: NodeJS.Timeout | null = null;
+    try {
+      const result = await Promise.race([
+        this.runtimeDeps.fetchVersion(),
+        new Promise<null>((resolve) => {
+          timeoutId = setTimeout(() => resolve(null), VERSION_FETCH_TIMEOUT_MS);
+        }),
+      ]);
+      if (
+        result &&
+        Array.isArray(result.version) &&
+        result.version.length === 3 &&
+        result.version.every((n) => typeof n === "number")
+      ) {
+        return result.version;
+      }
+    } catch (err: unknown) {
+      console.warn(
+        "[WhatsApp] Não foi possível consultar a última versão do Baileys (usando fallback interno):",
+        err instanceof Error ? err.message : String(err),
+      );
+    } finally {
+      if (timeoutId) {
+        clearTimeout(timeoutId);
+      }
+    }
+    return undefined;
+  }
+
+  private static async startSocketForEpoch(myEpoch: number): Promise<void> {
     this.isStarting = true;
+    this.activeStartingEpoch = myEpoch;
 
     // Ativa filtragem de ruído de criptografia do libsignal
     silenceLibsignalLogs();
@@ -120,37 +398,54 @@ export class WhatsAppBot {
     this.ensureQueueLoaded();
 
     try {
-      if (!fs.existsSync(AUTH_DIR)) {
-        fs.mkdirSync(AUTH_DIR, { recursive: true });
+      const authDir = this.runtimeDeps.getAuthDir();
+      if (!fs.existsSync(authDir)) {
+        fs.mkdirSync(authDir, { recursive: true });
       }
 
       console.log(
         "[WhatsApp] Inicializando autenticação Baileys em:",
-        AUTH_DIR,
+        authDir,
       );
-      const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
+      const { state, saveCreds } = await this.runtimeDeps.useAuthState(authDir);
+      if (myEpoch !== this.connectionEpoch) return;
+
+      const version = await this.resolveBaileysVersion();
+      if (myEpoch !== this.connectionEpoch) return;
 
       this.status = "connecting";
 
-      const sock = makeWASocket({
+      const sock = this.runtimeDeps.makeSocket({
         auth: state,
         logger: pino({ level: "silent" }),
-        printQRInTerminal: true,
         browser: ["QueroVagas Crawler", "Desktop", "1.0.0"],
+        ...(version ? { version } : {}),
       });
+
+      if (myEpoch !== this.connectionEpoch) {
+        this.teardownSocketInstance(sock);
+        return;
+      }
 
       this.sock = sock;
 
-      sock.ev.on("creds.update", saveCreds);
+      sock.ev.on("creds.update", async () => {
+        if (myEpoch !== this.connectionEpoch) return;
+        await saveCreds();
+      });
 
       sock.ev.on("connection.update", async (update) => {
+        if (myEpoch !== this.connectionEpoch) return;
         const { connection, lastDisconnect, qr } = update;
 
         if (qr) {
           try {
-            this.qrCodeDataUrl = await qrcode.toDataURL(qr);
+            const dataUrl = await this.runtimeDeps.qrToDataURL(qr);
+            if (myEpoch !== this.connectionEpoch) return;
+            this.qrCodeDataUrl = dataUrl;
+            this.loggedOut = false;
             console.log(
-              "[WhatsApp] Novo QR Code gerado! Pronto para escanear no terminal ou painel web.",
+              "[WhatsApp] Novo QR Code gerado! Pronto para escanear no painel web ou em /qr.",
             );
           } catch (err) {
             console.error(
@@ -161,14 +456,27 @@ export class WhatsAppBot {
         }
 
         if (connection === "close") {
-          const statusCode = (lastDisconnect?.error as any)?.output?.statusCode;
-          const shouldReconnect = statusCode !== DisconnectReason.loggedOut;
+          if (myEpoch !== this.connectionEpoch) return;
+          const statusCode = WhatsAppBot.extractDisconnectStatusCode(
+            lastDisconnect?.error,
+          );
+          const isLoggedOut = statusCode === DisconnectReason.loggedOut;
+          const shouldReconnect = !isLoggedOut;
+          const reason = WhatsAppBot.describeDisconnectReason(
+            statusCode,
+            lastDisconnect?.error,
+          );
 
           this.status = "disconnected";
+          this.loggedOut = isLoggedOut;
+          this.lastDisconnectCode = statusCode;
+          this.lastDisconnectReason = reason;
           if (!this.disconnectedSince) {
             this.disconnectedSince = Date.now();
           }
-          this.sock = null;
+          if (this.sock === sock) {
+            this.sock = null;
+          }
           this.qrCodeDataUrl = null;
 
           if (shouldReconnect) {
@@ -187,15 +495,21 @@ export class WhatsAppBot {
               "WHATSAPP",
               "WA_DISCONNECTED",
               `Conexão encerrada (código: ${statusCode}). Reconectar em ${(delayMs / 1000).toFixed(1)}s (tentativa ${this.reconnectAttempts})`,
-              { statusCode, reconnectAttempts: this.reconnectAttempts, delayMs },
+              {
+                statusCode,
+                reason,
+                reconnectAttempts: this.reconnectAttempts,
+                delayMs,
+              },
             );
 
             if (this.reconnectTimeout) {
-              clearTimeout(this.reconnectTimeout);
+              this.runtimeDeps.clearTimer(this.reconnectTimeout);
             }
-            this.reconnectTimeout = setTimeout(() => {
+            this.reconnectTimeout = this.runtimeDeps.setTimer(() => {
+              if (myEpoch !== this.connectionEpoch) return;
               this.reconnectTimeout = null;
-              this.initialize();
+              void this.initialize();
             }, delayMs);
           } else {
             console.log(
@@ -204,17 +518,21 @@ export class WhatsAppBot {
             LoggerService.warn(
               "WHATSAPP",
               "WA_LOGGED_OUT",
-              "Sessão encerrada por logout do WhatsApp. Necessário novo pareamento.",
-              { statusCode },
+              "Sessão encerrada por logout do WhatsApp. Necessário apagar sessão antiga e realizar novo pareamento.",
+              { statusCode, reason },
             );
           }
         } else if (connection === "open") {
+          if (myEpoch !== this.connectionEpoch) return;
           this.status = "connected";
           this.qrCodeDataUrl = null;
           this.reconnectAttempts = 0;
+          this.loggedOut = false;
+          this.lastDisconnectCode = null;
+          this.lastDisconnectReason = null;
           this.disconnectedSince = null;
           if (this.reconnectTimeout) {
-            clearTimeout(this.reconnectTimeout);
+            this.runtimeDeps.clearTimer(this.reconnectTimeout);
             this.reconnectTimeout = null;
           }
 
@@ -254,18 +572,152 @@ export class WhatsAppBot {
 
       // Listener de mensagens recebidas para comandos
       sock.ev.on("messages.upsert", async (m) => {
+        if (myEpoch !== this.connectionEpoch) return;
         if (m.type !== "notify") return;
         for (const msg of m.messages) {
+          if (myEpoch !== this.connectionEpoch) return;
           if (!msg.key.fromMe && msg.message) {
             await this.handleIncomingMessage(msg);
           }
         }
       });
     } catch (err) {
+      if (myEpoch !== this.connectionEpoch) return;
       console.error("[WhatsApp] Falha ao iniciar Baileys:", err);
       this.status = "disconnected";
+      this.reconnectAttempts++;
+      this.lastDisconnectCode = WhatsAppBot.extractDisconnectStatusCode(err);
+      this.lastDisconnectReason = WhatsAppBot.describeDisconnectReason(
+        this.lastDisconnectCode,
+        err,
+      );
+      if (!this.disconnectedSince) {
+        this.disconnectedSince = Date.now();
+      }
     } finally {
-      this.isStarting = false;
+      if (this.activeStartingEpoch === myEpoch) {
+        this.isStarting = false;
+        this.activeStartingEpoch = null;
+      }
+    }
+  }
+
+  public static async initialize(): Promise<void> {
+    if (this.sock || this.isStarting || this.operationInFlight) return;
+    this.connectionEpoch += 1;
+    const myEpoch = this.connectionEpoch;
+    await this.startSocketForEpoch(myEpoch);
+  }
+
+  public static async init(): Promise<void> {
+    return this.initialize();
+  }
+
+  /**
+   * Apaga com segurança a sessão antiga em AUTH_BAILEYS_DIR, invalida qualquer socket/timer
+   * de gerações anteriores via connectionEpoch e inicializa imediatamente uma nova conexão
+   * para gerar um novo QR Code.
+   */
+  public static async resetSession(): Promise<{
+    removedEntries: number;
+    status: WhatsAppStatus;
+  }> {
+    if (this.operationInFlight !== null) {
+      throw new WhatsAppSessionBusyError();
+    }
+
+    this.operationInFlight = "reset";
+    this.isResetting = true;
+
+    try {
+      this.connectionEpoch += 1;
+      const myEpoch = this.connectionEpoch;
+
+      this.teardownCurrentSocket();
+      this.cachedGroups = [];
+      this.lastGroupsFetch = 0;
+
+      this.status = "disconnected";
+      this.botNumber = null;
+      this.qrCodeDataUrl = null;
+      this.reconnectAttempts = 0;
+      this.loggedOut = false;
+      this.lastDisconnectCode = null;
+      this.lastDisconnectReason = null;
+      this.disconnectedSince = Date.now();
+
+      const cleaned = clearAuthDirectorySafely(this.runtimeDeps.getAuthDir());
+
+      LoggerService.info(
+        "WHATSAPP",
+        "WA_SESSION_RESET",
+        `Sessão WhatsApp resetada via painel web (${cleaned.removedEntries} item(ns) removidos).`,
+        {
+          removedEntries: cleaned.removedEntries,
+          epoch: myEpoch,
+        },
+      );
+
+      await this.startSocketForEpoch(myEpoch);
+
+      this.isResetting = false;
+      this.operationInFlight = null;
+
+      return {
+        removedEntries: cleaned.removedEntries,
+        status: this.getStatus(),
+      };
+    } finally {
+      this.isResetting = false;
+      this.operationInFlight = null;
+    }
+  }
+
+  /**
+   * Tenta reconectar manualmente sem apagar as credenciais salvas em AUTH_BAILEYS_DIR.
+   * Nunca derruba uma sessão saudável já conectada.
+   */
+  public static async reconnect(): Promise<{
+    alreadyConnected: boolean;
+    status: WhatsAppStatus;
+  }> {
+    if (this.operationInFlight !== null) {
+      throw new WhatsAppSessionBusyError();
+    }
+
+    if (this.status === "connected" && this.sock) {
+      return {
+        alreadyConnected: true,
+        status: this.getStatus(),
+      };
+    }
+
+    this.operationInFlight = "reconnect";
+
+    try {
+      this.connectionEpoch += 1;
+      const myEpoch = this.connectionEpoch;
+
+      this.teardownCurrentSocket();
+      this.status = "disconnected";
+      this.qrCodeDataUrl = null;
+      this.loggedOut = false;
+
+      LoggerService.info(
+        "WHATSAPP",
+        "WA_MANUAL_RECONNECT",
+        "Reconexão manual do WhatsApp iniciada sem apagar sessão.",
+        { epoch: myEpoch, failedReconnectAttempts: this.reconnectAttempts },
+      );
+
+      await this.startSocketForEpoch(myEpoch);
+
+      return {
+        alreadyConnected: false,
+        status: this.getStatus(),
+      };
+    } finally {
+      this.operationInFlight = null;
     }
   }
 
@@ -300,6 +752,12 @@ export class WhatsAppBot {
         this.status !== "connected" && this.disconnectedSince
           ? Math.max(0, Math.round((Date.now() - this.disconnectedSince) / 1000))
           : 0,
+      failedReconnectAttempts: this.reconnectAttempts,
+      reconnectAttempts: this.reconnectAttempts,
+      lastDisconnectCode: this.lastDisconnectCode,
+      lastDisconnectReason: this.lastDisconnectReason,
+      loggedOut: this.loggedOut,
+      isResetting: this.isResetting,
     };
   }
 
@@ -1418,6 +1876,42 @@ export class WhatsAppBot {
 
   public static getReconnectAttempts(): number {
     return this.reconnectAttempts;
+  }
+
+  public static getConnectionEpoch(): number {
+    return this.connectionEpoch;
+  }
+
+  public static setRuntimeDepsForTesting(
+    overrides?: Partial<WhatsAppBotRuntimeDeps>,
+  ): void {
+    this.runtimeDeps = {
+      ...createDefaultRuntimeDeps(),
+      ...(overrides || {}),
+    };
+  }
+
+  public static resetRuntimeStateForTesting(opts?: {
+    skipColdStart?: boolean;
+  }): void {
+    this.connectionEpoch += 1;
+    this.teardownCurrentSocket();
+    this.status = "disconnected";
+    this.qrCodeDataUrl = null;
+    this.botNumber = null;
+    this.isStarting = false;
+    this.activeStartingEpoch = null;
+    this.operationInFlight = null;
+    this.isResetting = false;
+    this.loggedOut = false;
+    this.lastDisconnectCode = null;
+    this.lastDisconnectReason = null;
+    this.reconnectAttempts = 0;
+    this.disconnectedSince = Date.now();
+    this.cachedGroups = [];
+    this.lastGroupsFetch = 0;
+    this.hasRunColdStart = opts?.skipColdStart ?? true;
+    this.runtimeDeps = createDefaultRuntimeDeps();
   }
 
   public static isColdStartExecuted(): boolean {

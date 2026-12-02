@@ -648,9 +648,6 @@ export class WhatsAppBot {
 
       const cleaned = clearAuthDirectorySafely(this.runtimeDeps.getAuthDir());
 
-      console.log(
-        `[WhatsApp] 🧹 Sessão antiga removida com segurança (${cleaned.removedEntries} item(ns) em ${cleaned.resolvedPath}). Iniciando novo pareamento...`,
-      );
       LoggerService.info(
         "WHATSAPP",
         "WA_SESSION_RESET",
@@ -706,9 +703,6 @@ export class WhatsAppBot {
       this.qrCodeDataUrl = null;
       this.loggedOut = false;
 
-      console.log(
-        `[WhatsApp] 🔄 Reconexão manual solicitada (época ${myEpoch}). Preservando credenciais salvas...`,
-      );
       LoggerService.info(
         "WHATSAPP",
         "WA_MANUAL_RECONNECT",

@@ -564,15 +564,29 @@ export default function App() {
 
   useEffect(() => {
     if (!showQrModal || waStatus.status === 'connected') return;
+    const controller = new AbortController();
     const fastPoll = setInterval(() => {
-      void fetch('/api/whatsapp/status')
+      void fetch('/api/whatsapp/status', { signal: controller.signal })
         .then((res) => (res.ok ? res.json() : null))
         .then((data: WhatsAppStatus | null) => {
           if (data) setWaStatus(data);
         })
-        .catch(() => {});
+        .catch((error: unknown) => {
+          if (error instanceof DOMException && error.name === 'AbortError') {
+            return;
+          }
+          setWaActionFeedback((prev) =>
+            prev ?? {
+              type: 'info',
+              message: 'Aguardando resposta do servidor para atualizar o status do WhatsApp...',
+            },
+          );
+        });
     }, 2000);
-    return () => clearInterval(fastPoll);
+    return () => {
+      controller.abort();
+      clearInterval(fastPoll);
+    };
   }, [showQrModal, waStatus.status]);
 
   const buildWhatsAppActionHeaders = (): Record<string, string> => {
@@ -1286,36 +1300,29 @@ export default function App() {
           {waStatus.status === 'connected' ? (
             <button
               type="button"
+              className="wa-header-badge"
               onClick={() => {
                 setWaActionFeedback(null);
                 setShowQrModal(true);
               }}
               title="Gerenciar sessão do WhatsApp ou trocar número"
-              style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.8rem', color: '#34d399', background: 'rgba(16, 185, 129, 0.1)', border: '1px solid rgba(16, 185, 129, 0.3)', padding: '0.4rem 0.8rem', borderRadius: '8px', cursor: 'pointer' }}
             >
-              <MessageSquare size={14} color="#10b981" />
+              <MessageSquare size={14} className="wa-icon--success" />
               <span>Bot WhatsApp Ativo (+{waStatus.botNumber})</span>
             </button>
           ) : (
             <button
               type="button"
-              className="btn-action"
+              className={`btn-action ${
+                waStatus.loggedOut
+                  ? 'wa-header-btn--logged-out'
+                  : (waStatus.failedReconnectAttempts ?? waStatus.reconnectAttempts ?? 0) > 0
+                    ? 'wa-header-btn--warn'
+                    : 'wa-header-btn--idle'
+              }`}
               onClick={() => {
                 setWaActionFeedback(null);
                 setShowQrModal(true);
-              }}
-              style={{
-                background: waStatus.loggedOut
-                  ? '#7f1d1d'
-                  : (waStatus.failedReconnectAttempts ?? waStatus.reconnectAttempts ?? 0) > 0
-                    ? '#78350f'
-                    : '#065f46',
-                borderColor: waStatus.loggedOut
-                  ? '#ef4444'
-                  : (waStatus.failedReconnectAttempts ?? waStatus.reconnectAttempts ?? 0) > 0
-                    ? '#f59e0b'
-                    : '#10b981',
-                color: 'white'
               }}
             >
               <QrCode size={16} />

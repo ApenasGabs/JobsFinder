@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   RefreshCw,
+  Smartphone,
   Trash2,
   X,
 } from 'lucide-react';
@@ -70,102 +71,50 @@ export function WhatsAppSessionModal({
         : waStatus.status === 'connecting'
           ? 'Conectando'
           : 'Desconectado';
+  const statusBadgeClass =
+    waStatus.status === 'connected'
+      ? 'wa-badge wa-badge--connected'
+      : waStatus.loggedOut
+        ? 'wa-badge wa-badge--error'
+        : 'wa-badge wa-badge--info';
+  const attemptsBadgeClass =
+    waFailedAttempts > 0
+      ? 'wa-badge wa-badge--warn'
+      : 'wa-badge wa-badge--neutral';
+  const feedbackClass =
+    waActionFeedback?.type === 'success'
+      ? 'wa-feedback wa-feedback--success'
+      : waActionFeedback?.type === 'error'
+        ? 'wa-feedback wa-feedback--error'
+        : 'wa-feedback wa-feedback--info';
 
   return (
     <div className="modal-overlay" onClick={onClose}>
       <div
-        className="modal-content"
+        className="modal-content wa-modal-card"
         onClick={(e) => e.stopPropagation()}
-        style={{
-          maxWidth: '480px',
-          width: '100%',
-          textAlign: 'center',
-          padding: '1.25rem',
-        }}
       >
-        <div
-          style={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            marginBottom: '0.9rem',
-            gap: '0.5rem',
-          }}
-        >
-          <h2 style={{ fontSize: '1.15rem', fontWeight: 600 }}>
-            📲 Conectar WhatsApp
+        <div className="wa-modal-header">
+          <h2 className="wa-modal-title">
+            <Smartphone size={18} aria-hidden="true" />
+            <span>Conectar WhatsApp</span>
           </h2>
           <button
             type="button"
+            className="wa-modal-close"
             onClick={onClose}
             aria-label="Fechar modal do WhatsApp"
-            style={{
-              background: 'none',
-              border: 'none',
-              color: '#94a3b8',
-              cursor: 'pointer',
-              padding: '0.25rem',
-            }}
           >
             <X size={20} />
           </button>
         </div>
 
         {/* Badges de diagnóstico e contador de tentativas falhas */}
-        <div
-          style={{
-            display: 'flex',
-            flexWrap: 'wrap',
-            justifyContent: 'center',
-            gap: '0.45rem',
-            marginBottom: '0.9rem',
-          }}
-        >
-          <span
-            style={{
-              fontSize: '0.76rem',
-              fontWeight: 600,
-              padding: '0.25rem 0.65rem',
-              borderRadius: '999px',
-              background:
-                waStatus.status === 'connected'
-                  ? 'rgba(16, 185, 129, 0.15)'
-                  : waStatus.loggedOut
-                    ? 'rgba(239, 68, 68, 0.15)'
-                    : 'rgba(59, 130, 246, 0.15)',
-              color:
-                waStatus.status === 'connected'
-                  ? '#34d399'
-                  : waStatus.loggedOut
-                    ? '#f87171'
-                    : '#60a5fa',
-              border:
-                waStatus.status === 'connected'
-                  ? '1px solid rgba(16, 185, 129, 0.35)'
-                  : waStatus.loggedOut
-                    ? '1px solid rgba(239, 68, 68, 0.35)'
-                    : '1px solid rgba(59, 130, 246, 0.35)',
-            }}
-          >
-            Status: {waStatusLabel}
-          </span>
+        <div className="wa-modal-badges">
+          <span className={statusBadgeClass}>Status: {waStatusLabel}</span>
           <span
             data-testid="wa-failed-attempts-badge"
-            style={{
-              fontSize: '0.76rem',
-              fontWeight: 600,
-              padding: '0.25rem 0.65rem',
-              borderRadius: '999px',
-              background:
-                waFailedAttempts > 0
-                  ? 'rgba(245, 158, 11, 0.15)'
-                  : 'rgba(148, 163, 184, 0.12)',
-              color: waFailedAttempts > 0 ? '#fbbf24' : '#cbd5e1',
-              border:
-                waFailedAttempts > 0
-                  ? '1px solid rgba(245, 158, 11, 0.35)'
-                  : '1px solid #334155',
-            }}
+            className={attemptsBadgeClass}
           >
             Tentativas falhas de reconexão: {waFailedAttempts}
           </span>
@@ -173,28 +122,8 @@ export function WhatsAppSessionModal({
 
         {/* Diagnóstico do último erro / logout */}
         {waHasDisconnectError && (
-          <div
-            role="alert"
-            style={{
-              textAlign: 'left',
-              background: 'rgba(239, 68, 68, 0.1)',
-              border: '1px solid rgba(239, 68, 68, 0.35)',
-              borderRadius: '10px',
-              padding: '0.75rem 0.9rem',
-              marginBottom: '1rem',
-            }}
-          >
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '0.45rem',
-                color: '#fca5a5',
-                fontWeight: 600,
-                fontSize: '0.84rem',
-                marginBottom: '0.25rem',
-              }}
-            >
+          <div role="alert" className="wa-alert-box">
+            <div className="wa-alert-heading">
               <AlertTriangle size={15} />
               <span>
                 {waStatus.lastDisconnectCode !== null &&
@@ -203,7 +132,7 @@ export function WhatsAppSessionModal({
                   : 'Sessão interrompida'}
               </span>
             </div>
-            <p style={{ fontSize: '0.8rem', color: '#fecaca', lineHeight: 1.45 }}>
+            <p className="wa-alert-body">
               {waStatus.lastDisconnectReason ||
                 (waStatus.loggedOut
                   ? 'Sessão desconectada/logout (401). Apague a sessão antiga para gerar um novo QR Code.'
@@ -214,111 +143,51 @@ export function WhatsAppSessionModal({
 
         {/* Campo opcional de token se o servidor exigir WHATSAPP_QR_TOKEN */}
         {needsWaToken && (
-          <div style={{ textAlign: 'left', marginBottom: '0.85rem' }}>
-            <label
-              htmlFor="wa-qr-token-input"
-              style={{
-                display: 'block',
-                fontSize: '0.78rem',
-                color: '#cbd5e1',
-                marginBottom: '0.3rem',
-              }}
-            >
+          <div className="wa-token-field">
+            <label htmlFor="wa-qr-token-input" className="wa-token-label">
               Token de segurança (WHATSAPP_QR_TOKEN):
             </label>
             <input
               id="wa-qr-token-input"
               type="password"
+              className="wa-token-input"
               value={waActionToken}
               onChange={(e) => onTokenChange(e.target.value)}
               placeholder="Informe o WHATSAPP_QR_TOKEN configurado"
-              style={{
-                width: '100%',
-                padding: '0.5rem 0.7rem',
-                borderRadius: '8px',
-                background: '#0f172a',
-                border: '1px solid #475569',
-                color: '#f8fafc',
-                fontSize: '0.84rem',
-              }}
             />
           </div>
         )}
 
         {/* Feedback de ação */}
         {waActionFeedback && (
-          <div
-            role="status"
-            style={{
-              fontSize: '0.82rem',
-              padding: '0.6rem 0.8rem',
-              borderRadius: '8px',
-              marginBottom: '0.9rem',
-              textAlign: 'left',
-              background:
-                waActionFeedback.type === 'success'
-                  ? 'rgba(16, 185, 129, 0.14)'
-                  : waActionFeedback.type === 'error'
-                    ? 'rgba(239, 68, 68, 0.14)'
-                    : 'rgba(59, 130, 246, 0.14)',
-              border:
-                waActionFeedback.type === 'success'
-                  ? '1px solid rgba(16, 185, 129, 0.35)'
-                  : waActionFeedback.type === 'error'
-                    ? '1px solid rgba(239, 68, 68, 0.35)'
-                    : '1px solid rgba(59, 130, 246, 0.35)',
-              color:
-                waActionFeedback.type === 'success'
-                  ? '#6ee7b7'
-                  : waActionFeedback.type === 'error'
-                    ? '#fca5a5'
-                    : '#93c5fd',
-            }}
-          >
+          <div role="status" className={feedbackClass}>
             {waActionFeedback.message}
           </div>
         )}
 
         {waStatus.status === 'connected' ? (
-          <div style={{ padding: '1rem 0.5rem 0.25rem' }}>
+          <div className="wa-section-connected">
             <CheckCircle2
               size={46}
-              color="#10b981"
-              style={{ margin: '0 auto 0.85rem' }}
+              className="wa-icon--success wa-icon-centered"
             />
-            <h3 style={{ color: '#34d399', marginBottom: '0.45rem' }}>
-              WhatsApp Conectado!
-            </h3>
-            <p style={{ fontSize: '0.9rem', color: '#94a3b8' }}>
+            <h3 className="wa-heading-success">WhatsApp Conectado!</h3>
+            <p className="wa-text-muted">
               O bot está ativo no número <strong>+{waStatus.botNumber}</strong>.
             </p>
-            <div
-              style={{
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '0.6rem',
-                marginTop: '1.25rem',
-              }}
-            >
+            <div className="wa-actions-stack">
               <button
                 type="button"
-                className="btn-action primary"
+                className="btn-action primary wa-btn-full"
                 onClick={onClose}
-                style={{ width: '100%', justifyContent: 'center' }}
               >
                 Concluir
               </button>
               <button
                 type="button"
-                className="btn-action danger"
+                className="btn-action danger wa-btn-full"
                 disabled={waSessionBusy}
                 onClick={() => onResetSession(true)}
-                style={{
-                  width: '100%',
-                  justifyContent: 'center',
-                  opacity: waSessionBusy ? 0.6 : 1,
-                  cursor: waSessionBusy ? 'not-allowed' : 'pointer',
-                }}
               >
                 <Trash2 size={15} />
                 {isResettingWaSession || waStatus.isResetting
@@ -328,100 +197,51 @@ export function WhatsAppSessionModal({
             </div>
           </div>
         ) : isResettingWaSession || waStatus.isResetting ? (
-          <div style={{ padding: '1.5rem 0.5rem' }}>
+          <div className="wa-section-loading">
             <RefreshCw
               size={32}
-              className="animate-spin"
-              color="#3b82f6"
-              style={{ margin: '0 auto 0.9rem' }}
+              className="animate-spin wa-icon--info wa-icon-centered"
             />
-            <p style={{ fontSize: '0.9rem', color: '#cbd5e1', fontWeight: 500 }}>
+            <p className="wa-text-primary">
               Limpando sessão antiga e gerando novo QR Code...
             </p>
-            <p
-              style={{
-                fontSize: '0.78rem',
-                color: '#94a3b8',
-                marginTop: '0.35rem',
-              }}
-            >
+            <p className="wa-text-hint">
               Aguarde alguns segundos. O QR aparecerá automaticamente nesta
               janela.
             </p>
           </div>
         ) : waStatus.qrCode ? (
           <div>
-            <p
-              style={{
-                fontSize: '0.84rem',
-                color: '#94a3b8',
-                marginBottom: '0.9rem',
-              }}
-            >
+            <p className="wa-text-muted">
               Abra o WhatsApp no celular &gt;{' '}
               <strong>Aparelhos conectados</strong> &gt;{' '}
               <strong>Conectar aparelho</strong> e aponte a câmera:
             </p>
-            <div
-              style={{
-                background: 'white',
-                padding: '0.85rem',
-                borderRadius: '12px',
-                display: 'inline-block',
-                marginBottom: '0.85rem',
-                maxWidth: '100%',
-              }}
-            >
+            <div className="wa-qr-frame">
               <img
                 src={waStatus.qrCode}
                 alt="WhatsApp QR Code"
-                style={{
-                  width: '100%',
-                  maxWidth: '240px',
-                  height: 'auto',
-                  display: 'block',
-                }}
+                className="wa-qr-image"
               />
             </div>
-            <p
-              style={{
-                fontSize: '0.78rem',
-                color: '#64748b',
-                marginBottom: '1rem',
-              }}
-            >
+            <p className="wa-text-subtle">
               O código expira em ~20–40 segundos e atualiza automaticamente.
             </p>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
+            <div className="wa-actions-stack">
               <button
                 type="button"
-                className="btn-action"
+                className="btn-action wa-btn-full wa-btn-danger-soft"
                 disabled={waSessionBusy}
                 onClick={() => onResetSession(false)}
-                style={{
-                  width: '100%',
-                  justifyContent: 'center',
-                  background: 'rgba(239, 68, 68, 0.14)',
-                  borderColor: 'rgba(239, 68, 68, 0.45)',
-                  color: '#fca5a5',
-                  opacity: waSessionBusy ? 0.6 : 1,
-                  cursor: waSessionBusy ? 'not-allowed' : 'pointer',
-                }}
               >
                 <Trash2 size={15} />
                 Apagar sessão antiga e gerar novo QR
               </button>
               <button
                 type="button"
-                className="btn-action"
+                className="btn-action wa-btn-full"
                 disabled={waSessionBusy}
                 onClick={onReconnect}
-                style={{
-                  width: '100%',
-                  justifyContent: 'center',
-                  opacity: waSessionBusy ? 0.6 : 1,
-                  cursor: waSessionBusy ? 'not-allowed' : 'pointer',
-                }}
               >
                 <RefreshCw
                   size={15}
@@ -432,18 +252,15 @@ export function WhatsAppSessionModal({
             </div>
           </div>
         ) : waHasDisconnectError ? (
-          <div style={{ padding: '0.5rem 0.25rem' }}>
+          <div className="wa-section-error">
             <AlertCircle
               size={40}
-              color={waStatus.loggedOut ? '#ef4444' : '#f59e0b'}
-              style={{ margin: '0 auto 0.75rem' }}
+              className={`${waStatus.loggedOut ? 'wa-icon--danger' : 'wa-icon--warn'} wa-icon-centered`}
             />
             <h3
-              style={{
-                color: waStatus.loggedOut ? '#fca5a5' : '#fde68a',
-                fontSize: '1rem',
-                marginBottom: '0.45rem',
-              }}
+              className={
+                waStatus.loggedOut ? 'wa-heading-error' : 'wa-heading-warn'
+              }
             >
               {waStatus.loggedOut
                 ? 'Sessão encerrada por logout (401)'
@@ -451,48 +268,26 @@ export function WhatsAppSessionModal({
                   ? 'Falha de conexão com WhatsApp Web (405)'
                   : 'Não foi possível reconectar automaticamente'}
             </h3>
-            <p
-              style={{
-                fontSize: '0.84rem',
-                color: '#94a3b8',
-                marginBottom: '1.1rem',
-                lineHeight: 1.45,
-              }}
-            >
+            <p className="wa-text-muted">
               {waStatus.loggedOut
                 ? 'As credenciais salvas em auth_baileys expiraram. Apague a sessão antiga abaixo para gerar um novo QR Code sem precisar de terminal.'
                 : 'Você pode tentar reconectar mantendo a sessão atual ou apagar a sessão antiga para iniciar um novo pareamento limpo.'}
             </p>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
+            <div className="wa-actions-stack">
               <button
                 type="button"
-                className="btn-action"
+                className="btn-action wa-btn-full wa-btn-danger-solid"
                 disabled={waSessionBusy}
                 onClick={() => onResetSession(false)}
-                style={{
-                  width: '100%',
-                  justifyContent: 'center',
-                  background: '#dc2626',
-                  borderColor: '#ef4444',
-                  color: 'white',
-                  opacity: waSessionBusy ? 0.6 : 1,
-                  cursor: waSessionBusy ? 'not-allowed' : 'pointer',
-                }}
               >
                 <Trash2 size={15} />
                 Apagar sessão antiga e gerar novo QR
               </button>
               <button
                 type="button"
-                className="btn-action"
+                className="btn-action wa-btn-full"
                 disabled={waSessionBusy}
                 onClick={onReconnect}
-                style={{
-                  width: '100%',
-                  justifyContent: 'center',
-                  opacity: waSessionBusy ? 0.6 : 1,
-                  cursor: waSessionBusy ? 'not-allowed' : 'pointer',
-                }}
               >
                 <RefreshCw
                   size={15}
@@ -503,34 +298,20 @@ export function WhatsAppSessionModal({
             </div>
           </div>
         ) : (
-          <div style={{ padding: '1.25rem 0.5rem 0.25rem' }}>
+          <div className="wa-section-waiting">
             <RefreshCw
               size={32}
-              className="animate-spin"
-              color="#3b82f6"
-              style={{ margin: '0 auto 0.9rem' }}
+              className="animate-spin wa-icon--info wa-icon-centered"
             />
-            <p
-              style={{
-                fontSize: '0.9rem',
-                color: '#94a3b8',
-                marginBottom: '1.1rem',
-              }}
-            >
+            <p className="wa-text-muted">
               Gerando QR Code de conexão... aguarde um instante.
             </p>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
+            <div className="wa-actions-stack">
               <button
                 type="button"
-                className="btn-action"
+                className="btn-action wa-btn-full"
                 disabled={waSessionBusy}
                 onClick={onReconnect}
-                style={{
-                  width: '100%',
-                  justifyContent: 'center',
-                  opacity: waSessionBusy ? 0.6 : 1,
-                  cursor: waSessionBusy ? 'not-allowed' : 'pointer',
-                }}
               >
                 <RefreshCw
                   size={15}
@@ -540,18 +321,9 @@ export function WhatsAppSessionModal({
               </button>
               <button
                 type="button"
-                className="btn-action"
+                className="btn-action wa-btn-full wa-btn-danger-soft"
                 disabled={waSessionBusy}
                 onClick={() => onResetSession(false)}
-                style={{
-                  width: '100%',
-                  justifyContent: 'center',
-                  background: 'rgba(239, 68, 68, 0.14)',
-                  borderColor: 'rgba(239, 68, 68, 0.45)',
-                  color: '#fca5a5',
-                  opacity: waSessionBusy ? 0.6 : 1,
-                  cursor: waSessionBusy ? 'not-allowed' : 'pointer',
-                }}
               >
                 <Trash2 size={15} />
                 Apagar sessão antiga e gerar novo QR

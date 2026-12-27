@@ -21,6 +21,7 @@ services:
     environment:
       - PORT=3001
       - HOST=0.0.0.0
+      - NODE_OPTIONS=${NODE_OPTIONS:---max-old-space-size=384}
       - CRON_SCHEDULE=*/30 * * * *        # Varredura a cada 30 minutos (ajuste conforme preferir)
       # Conexão com o Navegador Headless:
       # CASO 1 (Padrão): Rodando tudo junto no ZimaOS via container local
@@ -33,6 +34,7 @@ services:
       # - LIGHTPANDA_HTTP=http://192.168.1.X:9222
       # - LIGHTPANDA_WS=ws://192.168.1.X:9222
       # e remover ou comentar o serviço 'lightpanda' abaixo.
+    mem_limit: 768m
     depends_on:
       - lightpanda
 

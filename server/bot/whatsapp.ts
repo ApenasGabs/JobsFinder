@@ -1813,10 +1813,18 @@ export class WhatsAppBot {
   }
 
   /**
-   * Persiste o histórico de slots de digest enviados para evitar duplicidade após restart
+   * Persiste o histórico de slots de digest enviados para evitar duplicidade após restart,
+   * podando entradas mais antigas que 14 dias para evitar retenção infinita.
    */
   public static saveDigestStateToDisk(): void {
     try {
+      const cutoffMs = Date.now() - 14 * 24 * 60 * 60 * 1000;
+      for (const [slotKey, sentAt] of Object.entries(this.sentSlots)) {
+        const ts = new Date(sentAt).getTime();
+        if (!Number.isNaN(ts) && ts < cutoffMs) {
+          delete this.sentSlots[slotKey];
+        }
+      }
       if (!fs.existsSync(DATA_DIR)) {
         fs.mkdirSync(DATA_DIR, { recursive: true });
       }

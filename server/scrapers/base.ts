@@ -20,6 +20,10 @@ export class ScraperRegistry {
     this.scrapers.set(scraper.id.toUpperCase(), scraper);
   }
 
+  public static unregister(id: string): boolean {
+    return this.scrapers.delete(id.toUpperCase());
+  }
+
   public static get(id: string): BaseScraper | undefined {
     return this.scrapers.get(id.toUpperCase());
   }

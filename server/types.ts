@@ -36,6 +36,7 @@ export interface ScrapeOptions {
   seniority?: SeniorityLevel;
   companies?: string[]; // Para filtrar empresas da Gupy
   concurrency?: number;
+  retainJobs?: boolean;
 }
 
 export interface ScrapeProgressEvent {

@@ -88,7 +88,9 @@ export class CrawlerService {
 
     this.isRunning = true;
     const startTime = Date.now();
+    const retainJobs = options.retainJobs !== false;
     const collectedJobs: Job[] = [];
+    let totalFoundCount = 0;
 
     onProgress({
       type: "start",
@@ -189,13 +191,16 @@ export class CrawlerService {
                 return;
               }
               newJob.isTech = true;
-              collectedJobs.push(newJob);
+              totalFoundCount++;
+              if (retainJobs) {
+                collectedJobs.push(newJob);
+              }
               onProgress({
                 type: "job",
                 source: scraper.id,
                 job: newJob,
                 isNew: isNew ?? !newJob.notifiedAt,
-                totalFound: collectedJobs.length,
+                totalFound: totalFoundCount,
               });
             },
             (progress) => {
@@ -271,17 +276,17 @@ export class CrawlerService {
       LoggerService.info(
         "CRAWLER",
         "CRAWL_COMPLETED",
-        `Busca finalizada: ${collectedJobs.length} vagas de TI capturadas em ${(durationMs / 1000).toFixed(1)}s`,
-        { totalFound: collectedJobs.length, durationMs, scrapers: scraperStats },
+        `Busca finalizada: ${totalFoundCount} vagas de TI capturadas em ${(durationMs / 1000).toFixed(1)}s`,
+        { totalFound: totalFoundCount, durationMs, scrapers: scraperStats },
       );
       onProgress({
         type: "done",
-        message: `Busca concluída em ${(durationMs / 1000).toFixed(1)}s! Total de ${collectedJobs.length} vagas encontradas.`,
-        totalFound: collectedJobs.length,
+        message: `Busca concluída em ${(durationMs / 1000).toFixed(1)}s! Total de ${totalFoundCount} vagas encontradas.`,
+        totalFound: totalFoundCount,
       });
 
       return {
-        totalFound: collectedJobs.length,
+        totalFound: totalFoundCount,
         durationMs,
         jobs: collectedJobs,
       };

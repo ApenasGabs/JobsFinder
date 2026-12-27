@@ -565,6 +565,7 @@ app.get("/api/scrape/stream", async (req: Request, res: Response) => {
     keywords,
     sources,
     concurrency: 8,
+    retainJobs: false,
   };
 
   // Keep-alive heartbeat para conexões longas

@@ -2,6 +2,7 @@ import cron, { ScheduledTask } from "node-cron";
 import { getDigestRuntimeConfig } from "../bot/digest.js";
 import { WhatsAppBot } from "../bot/whatsapp.js";
 import { Job, ScrapeOptions } from "../types.js";
+import { StorageService } from "./storage.js";
 import { TechClassifierService } from "./classifier.js";
 import { CompanyAuditorService } from "./company-auditor.js";
 import { ConfigService } from "./config.js";
@@ -129,13 +130,21 @@ export class SchedulerService {
       { timezone: digestCfg.timezone },
     );
 
-    const auditCronExpression = process.env.AUDIT_CRON_SCHEDULE || "0 3 * * 0";
+    const auditCronExpression = process.env.AUDIT_CRON_SCHEDULE || "15 3 * * 0";
     console.log(
       `[Scheduler] 🔍 Auditoria semanal de ATS configurada com cron: "${auditCronExpression}"`,
     );
     this.auditTask = cron.schedule(
       auditCronExpression,
       async () => {
+        if (this.isRunningNow || CrawlerService.isScraping()) {
+          LoggerService.warn(
+            "SCHEDULER",
+            "AUDIT_SKIPPED_SCRAPE_ACTIVE",
+            "Auditoria semanal adiada pois uma varredura do crawler está em andamento.",
+          );
+          return;
+        }
         console.log(
           `[Scheduler] 🔍 Disparando auditoria periódica agendada de empresas ATS [${new Date().toISOString()}]`,
         );
@@ -156,14 +165,18 @@ export class SchedulerService {
     totalFound: number;
     newJobsCount: number;
   }> {
-    if (this.isRunningNow || CrawlerService.isScraping()) {
+    if (
+      this.isRunningNow ||
+      CrawlerService.isScraping() ||
+      CompanyAuditorService.isAuditing()
+    ) {
       console.log(
-        "[Scheduler] Uma busca já está em andamento. Pulando ciclo agendado.",
+        "[Scheduler] Uma busca ou auditoria já está em andamento. Pulando ciclo agendado.",
       );
       LoggerService.info(
         "SCHEDULER",
         "SCHEDULER_SKIPPED",
-        "Varredura pulada pois outra busca já está em andamento",
+        "Varredura pulada pois outra busca ou auditoria já está em andamento",
       );
       return { totalFound: 0, newJobsCount: 0 };
     }
@@ -181,6 +194,7 @@ export class SchedulerService {
         keywords: config.searchTerms,
         sources: config.sources.filter((s) => s.enabled).map((s) => s.id),
         concurrency: 8,
+        retainJobs: false,
       };
 
       const result = await CrawlerService.executeScrape(options, (event) => {
@@ -225,6 +239,10 @@ export class SchedulerService {
           lastRunAt: this.lastRunAt,
         },
       });
+
+      if (process.env.NODE_ENV !== "test") {
+        StorageService.pruneExpiredJobs();
+      }
 
       return {
         totalFound: result.totalFound,

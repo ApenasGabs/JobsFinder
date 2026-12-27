@@ -13,6 +13,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const DATA_DIR = path.resolve(__dirname, "../../data");
 const DATA_FILE = path.join(DATA_DIR, "jobs.json");
+const DEFAULT_JOB_RETENTION_DAYS = 30;
 
 export class StorageService {
   private static jobsMap: Map<string, Job> = new Map();
@@ -361,53 +362,53 @@ export class StorageService {
     unnotifiedOnly = false,
   ): Job[] {
     this.initialize();
-    let jobs = Array.from(this.jobsMap.values());
+    const catUpper =
+      category && category !== "TODAS" && category !== "ALL"
+        ? category.toUpperCase().trim()
+        : null;
+    const jobs: Job[] = [];
 
-    if (unnotifiedOnly) {
-      jobs = jobs.filter((j) => !j.notifiedAt && !j.expiredAt);
-    }
-
-    // Trava de segurança: garante que apenas vagas de TI sejam retornadas
-    jobs = jobs.filter(
-      (j) => j.isTech !== false && TechClassifierService.isTechSync(j.title),
-    );
-
-    if (category && category !== "TODAS" && category !== "ALL") {
-      const catUpper = category.toUpperCase().trim();
-      jobs = jobs.filter((j) => {
+    for (const j of this.jobsMap.values()) {
+      if (unnotifiedOnly && (j.notifiedAt || j.expiredAt)) {
+        continue;
+      }
+      if (j.isTech === false || !TechClassifierService.isTechSync(j.title)) {
+        continue;
+      }
+      if (catUpper) {
         const effectiveSeniority =
           !j.seniorityLevel || j.seniorityLevel === "NAO_INFORMADO"
             ? detectSeniority(j.title)
             : j.seniorityLevel.toUpperCase();
 
         if (catUpper === "ENTRY") {
-          return (
-            effectiveSeniority === "ESTAGIO" || effectiveSeniority === "JUNIOR"
-          );
+          if (
+            effectiveSeniority !== "ESTAGIO" &&
+            effectiveSeniority !== "JUNIOR"
+          ) {
+            continue;
+          }
+        } else if (catUpper === "SENIOR_GROUP") {
+          if (
+            effectiveSeniority !== "PLENO" &&
+            effectiveSeniority !== "SENIOR" &&
+            effectiveSeniority !== "ESPECIALISTA"
+          ) {
+            continue;
+          }
+        } else if (effectiveSeniority !== catUpper) {
+          const matchesContract =
+            (catUpper === "PJ" ||
+              catUpper === "FREELANCER" ||
+              catUpper === "CLT") &&
+            Boolean(j.contractType) &&
+            j.contractType.toUpperCase() === catUpper;
+          if (!matchesContract) {
+            continue;
+          }
         }
-        if (catUpper === "SENIOR_GROUP") {
-          return (
-            effectiveSeniority === "PLENO" ||
-            effectiveSeniority === "SENIOR" ||
-            effectiveSeniority === "ESPECIALISTA"
-          );
-        }
-
-        // Checa senioridade (ESTAGIO, JUNIOR, PLENO, SENIOR, ESPECIALISTA)
-        if (effectiveSeniority === catUpper) return true;
-
-        // Checa tipo de contrato apenas para PJ e FREELANCER (nunca deixa contractType=ESTAGIO puxar vaga Pleno/Senior)
-        if (
-          (catUpper === "PJ" ||
-            catUpper === "FREELANCER" ||
-            catUpper === "CLT") &&
-          j.contractType &&
-          j.contractType.toUpperCase() === catUpper
-        ) {
-          return true;
-        }
-        return false;
-      });
+      }
+      jobs.push(j);
     }
 
     return jobs;
@@ -437,63 +438,75 @@ export class StorageService {
   }): Job[] {
     this.initialize();
     const onlyUnsent = opts?.onlyUnsent ?? true;
+    const cutoff =
+      opts?.maxAgeDays && opts.maxAgeDays > 0
+        ? Date.now() - opts.maxAgeDays * 24 * 60 * 60 * 1000
+        : null;
+    const wantedSeniorities =
+      opts?.seniorities && opts.seniorities.length > 0
+        ? new Set(opts.seniorities.map((s) => s.toUpperCase()))
+        : null;
+    const wm =
+      opts?.workModel && opts.workModel !== "ALL"
+        ? opts.workModel.toUpperCase()
+        : null;
+    const ct =
+      opts?.contractType && opts.contractType !== "ALL"
+        ? opts.contractType.toUpperCase()
+        : null;
+    const src =
+      opts?.source && opts.source !== "ALL" ? opts.source.toUpperCase() : null;
+    const q = opts?.search?.trim() ? opts.search.toLowerCase().trim() : null;
 
-    let jobs = Array.from(this.jobsMap.values()).filter(
-      (j) => j.isTech !== false && TechClassifierService.isTechSync(j.title),
-    );
+    const jobs: Job[] = [];
 
-    if (onlyUnsent) {
-      jobs = jobs.filter((j) => !j.notifiedAt && !j.expiredAt);
-    }
-
-    if (opts?.maxAgeDays && opts.maxAgeDays > 0) {
-      const cutoff = Date.now() - opts.maxAgeDays * 24 * 60 * 60 * 1000;
-      jobs = jobs.filter((j) => {
+    for (const j of this.jobsMap.values()) {
+      if (onlyUnsent && (j.notifiedAt || j.expiredAt)) {
+        continue;
+      }
+      if (cutoff !== null) {
         const ts = new Date(j.scrapedAt).getTime();
-        return Number.isNaN(ts) || ts >= cutoff;
-      });
-    }
-
-    if (opts?.seniorities && opts.seniorities.length > 0) {
-      const wanted = new Set(opts.seniorities.map((s) => s.toUpperCase()));
-      jobs = jobs.filter((j) => {
+        if (!Number.isNaN(ts) && ts < cutoff) {
+          continue;
+        }
+      }
+      if (wm && (j.workModel || "").toUpperCase() !== wm) {
+        continue;
+      }
+      if (ct && (j.contractType || "").toUpperCase() !== ct) {
+        continue;
+      }
+      if (src && (j.source || "").toUpperCase() !== src) {
+        continue;
+      }
+      if (wantedSeniorities) {
         const effectiveSeniority =
           !j.seniorityLevel || j.seniorityLevel === "NAO_INFORMADO"
             ? detectSeniority(j.title)
             : j.seniorityLevel.toUpperCase();
-        if (wanted.has(effectiveSeniority)) return true;
-        if (wanted.has("PLENO") && effectiveSeniority === "NAO_INFORMADO") {
-          return true;
+        const matchesWanted =
+          wantedSeniorities.has(effectiveSeniority) ||
+          (wantedSeniorities.has("PLENO") &&
+            effectiveSeniority === "NAO_INFORMADO");
+        if (!matchesWanted) {
+          continue;
         }
-        return false;
-      });
-    }
-
-    if (opts?.workModel && opts.workModel !== "ALL") {
-      const wm = opts.workModel.toUpperCase();
-      jobs = jobs.filter((j) => (j.workModel || "").toUpperCase() === wm);
-    }
-
-    if (opts?.contractType && opts.contractType !== "ALL") {
-      const ct = opts.contractType.toUpperCase();
-      jobs = jobs.filter((j) => (j.contractType || "").toUpperCase() === ct);
-    }
-
-    if (opts?.source && opts.source !== "ALL") {
-      const src = opts.source.toUpperCase();
-      jobs = jobs.filter((j) => (j.source || "").toUpperCase() === src);
-    }
-
-    if (opts?.search && opts.search.trim()) {
-      const q = opts.search.toLowerCase().trim();
-      jobs = jobs.filter(
-        (j) =>
+      }
+      if (q) {
+        const matchesSearch =
           j.title.toLowerCase().includes(q) ||
           j.company.toLowerCase().includes(q) ||
           (Array.isArray(j.stack) &&
             j.stack.some((s) => s.toLowerCase().includes(q))) ||
-          (j.description && j.description.toLowerCase().includes(q)),
-      );
+          (Boolean(j.description) && j.description!.toLowerCase().includes(q));
+        if (!matchesSearch) {
+          continue;
+        }
+      }
+      if (j.isTech === false || !TechClassifierService.isTechSync(j.title)) {
+        continue;
+      }
+      jobs.push(j);
     }
 
     return jobs;
@@ -568,60 +581,51 @@ export class StorageService {
   }): { jobs: Job[]; total: number; page: number; pageSize: number } {
     this.initialize();
 
-    let all = Array.from(this.jobsMap.values());
+    const searchQ = filters?.search?.trim()
+      ? filters.search.toLowerCase().trim()
+      : null;
+    const sourceFilter =
+      filters?.source && filters.source !== "ALL"
+        ? filters.source.toUpperCase()
+        : null;
+    const workModelFilter =
+      filters?.workModel && filters.workModel !== "ALL"
+        ? filters.workModel
+        : null;
+    const seniorityFilter =
+      filters?.seniority && filters.seniority !== "ALL"
+        ? filters.seniority
+        : null;
+    const contractFilter =
+      filters?.contractType && filters.contractType !== "ALL"
+        ? filters.contractType
+        : null;
+    const notifiedFilter = filters?.notified;
+    const onlyTech = Boolean(filters?.onlyTech);
 
-    if (filters) {
-      const {
-        search,
-        source,
-        workModel,
-        seniority,
-        contractType,
-        notified,
-        onlyTech,
-      } = filters;
-
-      if (onlyTech) {
-        all = all.filter(
-          (j) =>
-            j.isTech !== false && TechClassifierService.isTechSync(j.title),
-        );
+    const all: Job[] = [];
+    for (const j of this.jobsMap.values()) {
+      if (sourceFilter && j.source.toUpperCase() !== sourceFilter) continue;
+      if (workModelFilter && j.workModel !== workModelFilter) continue;
+      if (seniorityFilter && j.seniorityLevel !== seniorityFilter) continue;
+      if (contractFilter && j.contractType !== contractFilter) continue;
+      if (notifiedFilter === "PENDING" && j.notifiedAt) continue;
+      if (notifiedFilter === "NOTIFIED" && !j.notifiedAt) continue;
+      if (searchQ) {
+        const matchesSearch =
+          j.title.toLowerCase().includes(searchQ) ||
+          j.company.toLowerCase().includes(searchQ) ||
+          j.stack.some((s) => s.toLowerCase().includes(searchQ)) ||
+          (Boolean(j.description) && j.description!.toLowerCase().includes(searchQ));
+        if (!matchesSearch) continue;
       }
-
-      if (search && search.trim()) {
-        const q = search.toLowerCase().trim();
-        all = all.filter(
-          (j) =>
-            j.title.toLowerCase().includes(q) ||
-            j.company.toLowerCase().includes(q) ||
-            j.stack.some((s) => s.toLowerCase().includes(q)) ||
-            (j.description && j.description.toLowerCase().includes(q)),
-        );
+      if (
+        onlyTech &&
+        (j.isTech === false || !TechClassifierService.isTechSync(j.title))
+      ) {
+        continue;
       }
-
-      if (source && source !== "ALL") {
-        all = all.filter(
-          (j) => j.source.toUpperCase() === source.toUpperCase(),
-        );
-      }
-
-      if (workModel && workModel !== "ALL") {
-        all = all.filter((j) => j.workModel === workModel);
-      }
-
-      if (seniority && seniority !== "ALL") {
-        all = all.filter((j) => j.seniorityLevel === seniority);
-      }
-
-      if (contractType && contractType !== "ALL") {
-        all = all.filter((j) => j.contractType === contractType);
-      }
-
-      if (notified === "PENDING") {
-        all = all.filter((j) => !j.notifiedAt);
-      } else if (notified === "NOTIFIED") {
-        all = all.filter((j) => !!j.notifiedAt);
-      }
+      all.push(j);
     }
 
     // Ordena pelas mais recentes
@@ -646,24 +650,68 @@ export class StorageService {
 
   public static getStats() {
     this.initialize();
-    const jobs = Array.from(this.jobsMap.values());
 
     const bySource: Record<string, number> = {};
     const byModel: Record<string, number> = {};
     const bySeniority: Record<string, number> = {};
 
-    for (const j of jobs) {
+    for (const j of this.jobsMap.values()) {
       bySource[j.source] = (bySource[j.source] || 0) + 1;
       byModel[j.workModel] = (byModel[j.workModel] || 0) + 1;
       bySeniority[j.seniorityLevel] = (bySeniority[j.seniorityLevel] || 0) + 1;
     }
 
     return {
-      totalJobs: jobs.length,
+      totalJobs: this.jobsMap.size,
       bySource,
       byModel,
       bySeniority,
     };
+  }
+
+  /**
+   * Remove vagas antigas já notificadas/expiradas para limitar crescimento contínuo em RAM e disco.
+   */
+  public static pruneExpiredJobs(maxAgeDays?: number): number {
+    this.initialize();
+    const envDays = process.env.JOB_RETENTION_DAYS
+      ? Number.parseInt(process.env.JOB_RETENTION_DAYS, 10)
+      : NaN;
+    const retentionDays =
+      typeof maxAgeDays === "number"
+        ? maxAgeDays
+        : Number.isFinite(envDays)
+          ? envDays
+          : DEFAULT_JOB_RETENTION_DAYS;
+
+    if (retentionDays <= 0) return 0;
+
+    const cutoffMs = Date.now() - retentionDays * 24 * 60 * 60 * 1000;
+    let prunedCount = 0;
+
+    for (const [id, job] of this.jobsMap.entries()) {
+      if (!job.notifiedAt && !job.expiredAt) {
+        continue;
+      }
+      const refIso = job.expiredAt || job.notifiedAt || job.scrapedAt;
+      const refMs = new Date(refIso).getTime();
+      if (!Number.isNaN(refMs) && refMs < cutoffMs) {
+        this.jobsMap.delete(id);
+        prunedCount++;
+      }
+    }
+
+    if (prunedCount > 0) {
+      this.scheduleSave();
+      LoggerService.info(
+        "STORAGE",
+        "JOBS_PRUNED",
+        `Retenção automática removeu ${prunedCount} vaga(s) arquivadas há mais de ${retentionDays} dias (restam ${this.jobsMap.size}).`,
+        { prunedCount, retentionDays, remainingCount: this.jobsMap.size },
+      );
+    }
+
+    return prunedCount;
   }
 
   public static clearAll(): void {

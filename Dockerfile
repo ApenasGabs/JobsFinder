@@ -46,5 +46,5 @@ RUN mkdir -p /app/data /app/auth_baileys && \
 
 EXPOSE 3001
 
-CMD ["npx", "tsx", "server/index.ts"]
+CMD ["./node_modules/.bin/tsx", "server/index.ts"]
 

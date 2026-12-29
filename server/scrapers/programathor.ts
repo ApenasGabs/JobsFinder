@@ -2,10 +2,49 @@ import * as cheerio from 'cheerio';
 import { BaseScraper } from './base.js';
 import { Job, ScrapeOptions } from '../types.js';
 import { detectSeniority, detectWorkModel, extractStack } from '../utils/normalizer.js';
-import { resilientFetch } from '../utils/fetch.js';
 import { StorageService } from '../services/storage.js';
 import { LoggerService } from '../services/logger.js';
 import { ScraperHealthService } from '../services/scraper-health.js';
+import { fetchAndParseWithBrowserFallback } from '../engines/browserUseFallback.js';
+
+export function parseProgramathorHtml(html: string): Omit<Job, 'id'>[] {
+  const $ = cheerio.load(html);
+  const parsed: Omit<Job, 'id'>[] = [];
+  const scrapedAt = new Date().toISOString();
+
+  // Seleciona os cartões de vagas do Programathor
+  $('.cell-list').each((_, elem) => {
+    const title = $(elem).find('h3').first().text().trim();
+    if (!title) return;
+
+    const relativeUrl = $(elem).closest('a').attr('href') || $(elem).find('a').attr('href');
+    const jobUrl = relativeUrl ? (relativeUrl.startsWith('http') ? relativeUrl : `https://programathor.com.br${relativeUrl}`) : '';
+
+    const company = $(elem).find('.cell-list-content-partner').text().trim() || 'Empresa Confidencial';
+    const metadata = $(elem).find('.cell-list-content-metadata').text().trim();
+    const badges = $(elem).find('.cell-list-content-badge').map((_, b) => $(b).text().trim()).get();
+
+    const model = detectWorkModel(`${title} ${metadata} ${badges.join(' ')}`);
+    const seniority = detectSeniority(`${title} ${metadata}`);
+    const stack = Array.from(new Set([...badges, ...extractStack(`${title} ${metadata}`)]));
+
+    parsed.push({
+      title,
+      company,
+      location: metadata.includes('Remoto') ? 'Remoto Brasil' : metadata || 'Brasil',
+      workModel: model,
+      contractType: 'CLT' as const,
+      seniorityLevel: seniority,
+      url: jobUrl,
+      source: 'PROGRAMATHOR',
+      stack,
+      scrapedAt,
+      description: `${metadata} | Tags: ${badges.join(', ')}`
+    });
+  });
+
+  return parsed;
+}
 
 export class ProgramathorScraper implements BaseScraper {
   public readonly id = 'PROGRAMATHOR';
@@ -22,7 +61,6 @@ export class ProgramathorScraper implements BaseScraper {
     const searchTerms = keywords.length > 0 ? keywords : [''];
     const foundJobs: Job[] = [];
 
-    let count = 0;
     let consecutiveTermErrors = 0;
 
     for (const term of searchTerms) {
@@ -34,84 +72,46 @@ export class ProgramathorScraper implements BaseScraper {
         const queryParam = term ? `?q=${encodeURIComponent(term)}` : '';
         const url = `https://programathor.com.br/jobs${queryParam}`;
 
-        const response = await resilientFetch(url, {
-          timeoutMs: 10000,
-          maxRetries: 1,
-          source: 'PROGRAMATHOR',
-          headers: {
-            'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
-            'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-            'Accept-Language': 'pt-BR,pt;q=0.9,en;q=0.8'
-          }
+        const result = await fetchAndParseWithBrowserFallback({
+          url,
+          sourceId: 'PROGRAMATHOR',
+          sourceName: 'Programathor',
+          fetchOptions: {
+            timeoutMs: 10000,
+            maxRetries: 1,
+            source: 'PROGRAMATHOR',
+            headers: {
+              'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
+              'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+              'Accept-Language': 'pt-BR,pt;q=0.9,en;q=0.8'
+            }
+          },
+          parseHtml: parseProgramathorHtml,
         });
 
-        if (response.status === 403 || response.status === 429) {
-          ScraperHealthService.recordCircuitBreak(
-            'PROGRAMATHOR',
-            `Programathor bloqueou requisições (HTTP ${response.status})`,
-            600000
-          );
+        if (result.circuitBroken) {
           break;
         }
 
-        if (!response.ok) {
+        if (result.httpError) {
           consecutiveTermErrors++;
           continue;
         }
 
-        const html = await response.text();
-
-        if (html.includes('cf-browser-verification') || html.includes('Just a moment...')) {
-          ScraperHealthService.recordCircuitBreak(
-            'PROGRAMATHOR',
-            'Programathor retornou desafio Cloudflare',
-            600000
-          );
-          break;
-        }
-
-        const $ = cheerio.load(html);
-
-        // Seleciona os cartões de vagas do Programathor
-        $('.cell-list').each((_, elem) => {
-          const title = $(elem).find('h3').first().text().trim();
-          if (!title) return;
-
-          const relativeUrl = $(elem).closest('a').attr('href') || $(elem).find('a').attr('href');
-          const jobUrl = relativeUrl ? (relativeUrl.startsWith('http') ? relativeUrl : `https://programathor.com.br${relativeUrl}`) : '';
-
-          const company = $(elem).find('.cell-list-content-partner').text().trim() || 'Empresa Confidencial';
-          const metadata = $(elem).find('.cell-list-content-metadata').text().trim();
-          const badges = $(elem).find('.cell-list-content-badge').map((_, b) => $(b).text().trim()).get();
-
-          const model = detectWorkModel(`${title} ${metadata} ${badges.join(' ')}`);
-          const seniority = detectSeniority(`${title} ${metadata}`);
-          const stack = Array.from(new Set([...badges, ...extractStack(`${title} ${metadata}`)]));
-
-          const jobData = {
-            title,
-            company,
-            location: metadata.includes('Remoto') ? 'Remoto Brasil' : metadata || 'Brasil',
-            workModel: model,
-            contractType: 'CLT' as const,
-            seniorityLevel: seniority,
-            url: jobUrl,
-            source: 'PROGRAMATHOR',
-            stack,
-            description: `${metadata} | Tags: ${badges.join(', ')}`
-          };
-
+        for (const jobData of result.items) {
           const { job, isNew } = StorageService.upsertJob(jobData);
           foundJobs.push(job);
           onJobFound(job, isNew);
-          count++;
-        });
+        }
 
         consecutiveTermErrors = 0;
-      } catch (err: any) {
+      } catch (err: unknown) {
         consecutiveTermErrors++;
-        const isAbort = err?.name === 'AbortError' || err?.message?.includes('aborted');
-        const reason = isAbort ? 'Timeout (10s)' : err?.message || String(err);
+        const errMessage = err instanceof Error ? err.message : String(err);
+        const isAbort =
+          (err instanceof Error && err.name === 'AbortError') ||
+          errMessage.includes('aborted');
+        const reason = isAbort ? 'Timeout (10s)' : errMessage;
 
         ScraperHealthService.recordTermError('PROGRAMATHOR', term, reason);
 
@@ -142,4 +142,3 @@ export class ProgramathorScraper implements BaseScraper {
     return foundJobs;
   }
 }
-

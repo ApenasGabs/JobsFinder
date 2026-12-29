@@ -118,6 +118,14 @@ environment:
 ```
 3. Reinicie com `docker compose up -d`. O crawler se comunicará via rede com o navegador na outra máquina sem nenhuma alteração no código.
 
+### Fallback CDP Sob Demanda (`BROWSER_USE_WORKER_URL`)
+Para portais que aplicam bloqueios HTTP (`403`/`429`) ou respostas vazias/desafios na Camada 1 (`resilientFetch` + Lightpanda), o sistema suporta opcionalmente um fallback em **Camada 2** via serviço `browser-use-worker` (`POST /extract-page`):
+
+- Defina `BROWSER_USE_WORKER_URL` no `.env` ou `docker-compose.yml` (ex.: `http://browser-use-worker:8000`).
+- **Zero overhead na Camada 1:** O worker só é acionado quando a requisição primária recebe `403`/`429`, desafio anti-bot ou HTML sem vagas.
+- **Proteção SSRF e integridade:** Aceita apenas destinos `http://` ou `https://` públicos (bloqueando `localhost`, RFC1918, link-local e `.local`) e respeita integralmente `blocked_hint`, acionando o Circuit Breaker sem tentar burlar CAPTCHAs.
+- **Degradação graciosa:** Se `BROWSER_USE_WORKER_URL` estiver vazio ou inacessível, o fallback permanece desabilitado e os scrapers mantêm o fluxo padrão.
+
 ---
 
 ## ⚙️ Configuração Centralizada de Stacks e Buscas
